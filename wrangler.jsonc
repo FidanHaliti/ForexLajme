@@ -1,0 +1,14 @@
+{
+  "name": "forexlajme",
+  "account_id": "1341fb37e889cd1c9f66a4e7f227a530",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["7,17,27,37,47,57 19,20 * * SUN-THU"] },
+  "durable_objects": {
+    "bindings": [{ "name": "REPORTS", "class_name": "NewsReport" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NewsReport"] }]
+}
