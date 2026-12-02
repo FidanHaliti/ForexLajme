@@ -9,6 +9,7 @@ not use or modify any other project's database, deployment, or scheduler.
 - Sunday 21:07: next Monday-Friday weekly report.
 - Monday-Thursday 21:07: tomorrow's report.
 - Retries at 21:17, 21:27, 21:37, 21:47, and 21:57.
+- The calendar is prefetched hourly at :07 from 17:07 through 20:07 local time.
 - No Friday/Saturday sends and no reports for weekend dates.
 - UTC cron includes both winter/summer hours. The local-time gate ignores the
   extra hour, and uses the scheduled timestamp rather than execution time.
@@ -38,7 +39,17 @@ the scheduled report, so a successful manual send suppresses that evening's
 automatic report. Preview fetches the live feed without sending anything.
 
 Inspect execution results in Cloudflare > Workers & Pages > forexlajme > Logs.
-A stale/unavailable feed fails instead of falsely reporting no events. Cron
+A successful feed is saved in a dedicated durable record in this project's
+namespace. A same-week copy younger than 60 minutes is reused; on upstream
+failure, a same-week copy up to 36 hours old is used with an explicit timestamp
+and warning in the Discord message. Expired or wrong-week copies are rejected.
+The nonexistent cdn-nfs fallback hostname has been removed. Failed delivery
+attempts persist a sanitized reason and timestamp accessible through `/status`.
+HTTP 429 respects Retry-After (one hour by default), preventing retry bursts.
+For manual recovery, authenticated `POST /calendar/import` accepts official
+calendar XML retrieved by the operator, validates its week, and seeds the cache.
+Never import invented or edited calendar content.
+Without a usable feed or cache, the job fails instead of falsely reporting no events. Cron
 configuration changes can take several minutes to propagate.
 
 ## Tests

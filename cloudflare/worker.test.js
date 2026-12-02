@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import worker, { NewsReport } from "./worker.js";
 
 const report = { mode: "daily", evening: "2026-11-10" };
-const env = { DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/123/test" };
+function environment() {
+  const env = { DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/123/test" };
+  const feed = new NewsReport({ storage: storage() }, env);
+  env.REPORTS = { idFromName: name => name, get: () => feed };
+  return env;
+}
 function storage() {
   const items = new Map();
   return { get: async key => structuredClone(items.get(key)), put: async (key, value) => items.set(key, structuredClone(value)) };
@@ -11,6 +16,7 @@ function storage() {
 const xml = "<weeklyevents><event><date>11-11-2026</date><title>Test event</title><country>USD</country><impact>High</impact><time>1:00pm</time></event></weeklyevents>";
 
 test("delivery coalesces concurrent calls and persists dedup across restarts", async t => {
+  const env = environment();
   let posts = 0;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (!options?.method) return new Response(xml);
@@ -28,6 +34,7 @@ test("delivery coalesces concurrent calls and persists dedup across restarts", a
 });
 
 test("partial failure resumes at the next unacknowledged chunk", async t => {
+  const env = environment();
   const ctx = { storage: storage() };
   await ctx.storage.put("progress", { chunks: ["one", "two"], sent: 0, completed: false });
   const sent = [];
@@ -45,15 +52,41 @@ test("partial failure resumes at the next unacknowledged chunk", async t => {
 });
 
 test("stale feeds never send a false empty report", async t => {
+  const env = environment();
   t.mock.method(globalThis, "fetch", async () => new Response(xml.replace("11-11-2026", "10-01-2026")));
   const ctx = { storage: storage() };
   await assert.rejects(new NewsReport(ctx, env).deliver(report), /No current calendar/);
   assert.equal(await ctx.storage.get("progress"), undefined);
+  assert.match((await ctx.storage.get("attempt")).error, /invalid or stale calendar/);
+});
+
+test("preparation fetches the calendar without sending messages", async () => {
+  let prepared;
+  const bindings = { REPORTS: { idFromName: name => name, get: () => ({ calendar: async report => { prepared = report; return { fetchedAt: 1, fallback: false }; } }) } };
+  await worker.scheduled({ scheduledTime: Date.parse("2026-11-10T18:07:00Z") }, bindings);
+  assert.deepEqual(prepared, report);
 });
 
 test("public callers cannot send or inspect reports", async () => {
   const response = await worker.fetch(new Request("https://example.com/send", { method: "POST" }), { ADMIN_TOKEN: "private" });
   assert.equal(response.status, 401);
+});
+
+test("fallback reports disclose cached timestamp", async () => {
+  const env = environment();
+  env.REPORTS.get = () => ({ calendar: async () => ({ events: [{ date: "11-11-2026", title: "Test", impact: "High" }], fallback: true, fetchedAt: Date.parse("2026-11-10T16:07:00Z") }) });
+  const result = await new NewsReport({ storage: storage() }, env).preview(report);
+  assert.match(result.text, /Kalendari i ruajtur me 10.11.2026 17:07/);
+  assert.match(result.text, /Mund te kete ndryshime/);
+});
+
+test("manual calendar recovery validates the week before saving", async () => {
+  const ctx = { storage: storage() };
+  const feed = new NewsReport(ctx, environment());
+  await assert.rejects(feed.importCalendar(xml.replace("11-11-2026", "10-01-2026"), report), /Invalid calendar/);
+  assert.equal(await ctx.storage.get("calendar"), undefined);
+  assert.equal((await feed.importCalendar(xml, report)).imported, 1);
+  assert.equal((await feed.calendar(report)).fallback, false);
 });
 
 test("scheduled handler passes the intended evening to the durable report", async () => {

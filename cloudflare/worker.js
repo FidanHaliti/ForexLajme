@@ -1,52 +1,61 @@
 import { DurableObject } from "cloudflare:workers";
 import { DateTime } from "luxon";
-import { XMLParser } from "fast-xml-parser";
-import { buildReport, feedCoversWeek, reportDates } from "../calendar.js";
+import { buildReport, reportDates } from "../calendar.js";
 import { discordWebhookUrl, splitDiscordMessage } from "../discord.js";
-import { scheduledReport, reportKey, ZONE } from "./schedule.js";
+import { scheduledReport, preparationReport, reportKey, ZONE } from "./schedule.js";
+import { calendarFeed, parseCalendar } from "./feed.js";
 
-const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "", cdataPropName: "cdata" });
-const sources = [
-  "https://nfs.faireconomy.media/ff_calendar_thisweek.xml",
-  "https://cdn-nfs.faireconomy.media/ff_calendar_thisweek.xml",
-];
-
-async function fetchReport(report) {
+function datesFor(report) {
   const now = DateTime.fromISO(report.evening, { zone: ZONE }).set({ hour: 21 });
   const dates = reportDates(report.mode, now);
   if (!dates.length) throw new Error("Weekend report is not allowed");
-  for (const source of sources) {
-    try {
-      const response = await fetch(source, { signal: AbortSignal.timeout(15000) });
-      if (!response.ok) throw new Error(`Feed HTTP ${response.status}`);
-      const bytes = await response.arrayBuffer();
-      const header = new TextDecoder().decode(bytes.slice(0, 200));
-      const xml = new TextDecoder(/windows-1252/i.test(header) ? "windows-1252" : "utf-8").decode(bytes);
-      const raw = parser.parse(xml)?.weeklyevents?.event;
-      const events = Array.isArray(raw) ? raw : raw ? [raw] : [];
-      if (!feedCoversWeek(events, dates)) throw new Error("Feed does not cover the requested week");
-      return buildReport(events, report.mode, dates);
-    } catch {
-      console.warn("Calendar source unavailable or stale", source);
-    }
-  }
-  throw new Error("No current calendar available; report was not sent");
+  return dates;
+}
+
+function feedStub(env) {
+  return env.REPORTS.get(env.REPORTS.idFromName("calendar-cache-v1"));
+}
+
+async function fetchReport(report, env) {
+  const feed = await feedStub(env).calendar(report);
+  const text = buildReport(feed.events, report.mode, datesFor(report));
+  const warning = feed.fallback
+    ? `\n\nKalendari i ruajtur me ${DateTime.fromMillis(feed.fetchedAt, { zone: ZONE }).toFormat("dd.MM.yyyy HH:mm")}; burimi aktualisht nuk pergjigjet. Mund te kete ndryshime.`
+    : "";
+  return text + warning;
 }
 
 export class NewsReport extends DurableObject {
+  async importCalendar(xml, report) {
+    const events = parseCalendar(xml, datesFor(report));
+    await this.ctx.storage.put("calendar", { events, fetchedAt: Date.now() });
+    return { imported: events.length };
+  }
+
+  async calendar(report) {
+    if (this.loading) return this.loading;
+    this.loading = calendarFeed(this.ctx.storage, datesFor(report)).finally(() => { this.loading = null; });
+    return this.loading;
+  }
+
   async preview(report) {
-    return { report: reportKey(report), text: await fetchReport(report) };
+    return { report: reportKey(report), text: await fetchReport(report, this.env) };
   }
 
   async status() {
     const progress = await this.ctx.storage.get("progress");
-    return progress ? { sent: progress.sent, completed: progress.completed, updated: progress.updated } : { sent: 0, completed: false };
+    const attempt = await this.ctx.storage.get("attempt");
+    return { ...(progress ? { sent: progress.sent, completed: progress.completed, updated: progress.updated } : { sent: 0, completed: false }), attempt };
   }
 
   async deliver(report) {
     // Coalesce overlapping retries; persisted chunk progress survives restarts.
     if (this.running) return this.running;
-    this.running = this.send(report).finally(() => { this.running = null; });
+    this.running = this.send(report).catch(async error => {
+      const reason = safeError(error);
+      await this.ctx.storage.put("attempt", { at: new Date().toISOString(), error: reason });
+      throw new Error(reason);
+    }).finally(() => { this.running = null; });
     return this.running;
   }
 
@@ -54,7 +63,7 @@ export class NewsReport extends DurableObject {
     let progress = await this.ctx.storage.get("progress");
     if (progress?.completed) return { status: "already-sent", report: reportKey(report) };
     if (!progress) {
-      progress = { chunks: splitDiscordMessage(`@everyone\n${await fetchReport(report)}`), sent: 0, completed: false };
+      progress = { chunks: splitDiscordMessage(`@everyone\n${await fetchReport(report, this.env)}`), sent: 0, completed: false };
       await this.ctx.storage.put("progress", progress);
     }
     const url = discordWebhookUrl(this.env.DISCORD_WEBHOOK_URL);
@@ -80,6 +89,7 @@ export class NewsReport extends DurableObject {
       await this.ctx.storage.put("progress", progress);
     }
     console.log("Report delivered", reportKey(report));
+    await this.ctx.storage.put("attempt", { at: new Date().toISOString(), error: null });
     return { status: "sent", report: reportKey(report), chunks: progress.sent };
   }
 }
@@ -88,10 +98,22 @@ function stub(env, report) {
   return env.REPORTS.get(env.REPORTS.idFromName(reportKey(report)));
 }
 
+function safeError(error) {
+  return /^(Discord (HTTP \d+|network error; delivery result uncertain|receipt missing)|No current calendar available \((HTTP \d+|network or timeout|invalid or stale calendar)\); report was not sent)$/.test(error.message)
+    ? error.message : "Report operation failed; check bindings and secrets";
+}
+
 export default {
   async scheduled(controller, env) {
     const report = scheduledReport(controller.scheduledTime);
-    if (!report) return;
+    if (!report) {
+      const preparation = preparationReport(controller.scheduledTime);
+      if (preparation) {
+        const feed = await feedStub(env).calendar(preparation);
+        console.log("Calendar prepared", { fetchedAt: feed.fetchedAt, fallback: feed.fallback });
+      }
+      return;
+    }
     console.log(await stub(env, report).deliver(report));
   },
   async fetch(request, env) {
@@ -102,13 +124,17 @@ export default {
     const report = { mode: now.weekday === 7 ? "weekly" : "daily", evening: now.toISODate() };
     if ([5, 6].includes(now.weekday)) return new Response("No weekend reports", { status: 409 });
     try {
+      if (url.pathname === "/calendar/import" && request.method === "POST") {
+        const xml = await request.text();
+        if (xml.length > 1000000) return new Response("Calendar too large", { status: 413 });
+        return Response.json(await feedStub(env).importCalendar(xml, report));
+      }
       if (url.pathname === "/preview" && request.method === "GET") return Response.json(await stub(env, report).preview(report));
       if (url.pathname === "/status" && request.method === "GET") return Response.json(await stub(env, report).status());
       if (url.pathname === "/send" && request.method === "POST") return Response.json(await stub(env, report).deliver(report));
       return new Response("Not found", { status: 404 });
     } catch (error) {
-      const safe = /^(Discord (HTTP \d+|network error; delivery result uncertain|receipt missing)|No current calendar available; report was not sent)$/.test(error.message)
-        ? error.message : "Report operation failed; check bindings and secrets";
+      const safe = safeError(error);
       console.error(safe);
       return Response.json({ error: "Report operation failed" }, { status: 502 });
     }

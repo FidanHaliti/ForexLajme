@@ -6,7 +6,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": true },
-  "triggers": { "crons": ["7,17,27,37,47,57 19,20 * * SUN-THU"] },
+  "triggers": { "crons": ["7,17,27,37,47,57 19,20 * * SUN-THU", "7 16,17,18 * * SUN-THU"] },
   "durable_objects": {
     "bindings": [{ "name": "REPORTS", "class_name": "NewsReport" }]
   },

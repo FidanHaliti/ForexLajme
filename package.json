@@ -2,7 +2,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node --test calendar.test.js discord.test.js cloudflare/schedule.test.js && node --experimental-loader ./cloudflare/test-loader.js --test cloudflare/worker.test.js"
+    "test": "node --test calendar.test.js discord.test.js cloudflare/schedule.test.js cloudflare/feed.test.js && node --experimental-loader ./cloudflare/test-loader.js --test cloudflare/worker.test.js"
   },
 
   "name": "forexlajme",
