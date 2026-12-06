@@ -48,10 +48,10 @@ export class NewsReport extends DurableObject {
     return { ...(progress ? { sent: progress.sent, completed: progress.completed, updated: progress.updated } : { sent: 0, completed: false }), attempt };
   }
 
-  async deliver(report) {
+  async deliver(report, notice = false) {
     // Coalesce overlapping retries; persisted chunk progress survives restarts.
     if (this.running) return this.running;
-    this.running = this.send(report).catch(async error => {
+    this.running = this.send(report, notice).catch(async error => {
       const reason = safeError(error);
       await this.ctx.storage.put("attempt", { at: new Date().toISOString(), error: reason });
       throw new Error(reason);
@@ -59,11 +59,14 @@ export class NewsReport extends DurableObject {
     return this.running;
   }
 
-  async send(report) {
+  async send(report, notice = false) {
     let progress = await this.ctx.storage.get("progress");
     if (progress?.completed) return { status: "already-sent", report: reportKey(report) };
     if (!progress) {
-      progress = { chunks: splitDiscordMessage(`@everyone\n${await fetchReport(report, this.env)}`), sent: 0, completed: false };
+      const text = notice
+        ? `**Raporti i lajmeve nuk u dergua - ${report.evening}**\nKalendari ose dergimi deshtoi pas riprovimeve. Kjo nuk do te thote se nuk ka lajme. Nevojitet kontroll i sherbimit.`
+        : await fetchReport(report, this.env);
+      progress = { chunks: splitDiscordMessage(`@everyone\n${text}`), sent: 0, completed: false };
       await this.ctx.storage.put("progress", progress);
     }
     const url = discordWebhookUrl(this.env.DISCORD_WEBHOOK_URL);
@@ -114,12 +117,23 @@ export default {
       }
       return;
     }
-    console.log(await stub(env, report).deliver(report));
+    try {
+      console.log(await stub(env, report).deliver(report));
+    } catch (error) {
+      if (new Date(controller.scheduledTime).getUTCMinutes() === 57) {
+        const notice = env.REPORTS.get(env.REPORTS.idFromName(`failure-${reportKey(report)}`));
+        await notice.deliver(report, true);
+      }
+      throw error;
+    }
   },
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/health") return Response.json({ service: "forexlajme", timezone: ZONE });
-    if (!env.ADMIN_TOKEN || request.headers.get("Authorization") !== `Bearer ${env.ADMIN_TOKEN}`) return new Response("Unauthorized", { status: 401 });
+    const auth = request.headers.get("Authorization");
+    const admin = env.ADMIN_TOKEN && auth === `Bearer ${env.ADMIN_TOKEN}`;
+    const importer = url.pathname === "/calendar/import" && env.FEED_IMPORT_TOKEN && auth === `Bearer ${env.FEED_IMPORT_TOKEN}`;
+    if (!admin && !importer) return new Response("Unauthorized", { status: 401 });
     const now = DateTime.now().setZone(ZONE);
     const report = { mode: now.weekday === 7 ? "weekly" : "daily", evening: now.toISODate() };
     if ([5, 6].includes(now.weekday)) return new Response("No weekend reports", { status: 409 });

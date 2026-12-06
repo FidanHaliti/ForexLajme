@@ -24,7 +24,16 @@ that chunk. No scheduler can guarantee delivery during a provider outage.
 
 Deployment: `npx --yes wrangler@4.160.0 deploy`
 
-GitHub Actions now runs tests only. Publishing to GitHub does not automatically
+GitHub Actions runs tests and prepares the calendar independently at 11:23,
+15:23, and 17:23 UTC Sunday-Thursday. This preparation only uploads the official
+calendar to Cloudflare; it never posts Discord messages. It uses standard public
+repository runners, no artifacts/caches, and skips if the repository is private.
+The scoped `FOREX_FEED_IMPORT_TOKEN` repository secret matches the Worker's
+`FEED_IMPORT_TOKEN`, which only authorizes calendar import, not sending reports.
+Preparation can be delayed by GitHub; it is intentionally hours before delivery.
+If all delivery attempts fail, the final 21:57 retry attempts a separate,
+deduplicated Discord failure notice. This notice also depends on Discord working.
+Publishing to GitHub does not automatically
 deploy the Worker: run the deployment command after changes. Do not re-enable
 the old GitHub sender or run `npm start` alongside Cloudflare, since those legacy
 senders do not share Cloudflare's durable delivery records.

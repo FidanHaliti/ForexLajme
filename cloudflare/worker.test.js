@@ -70,6 +70,33 @@ test("preparation fetches the calendar without sending messages", async () => {
 test("public callers cannot send or inspect reports", async () => {
   const response = await worker.fetch(new Request("https://example.com/send", { method: "POST" }), { ADMIN_TOKEN: "private" });
   assert.equal(response.status, 401);
+  const importer = await worker.fetch(new Request("https://example.com/send", { method: "POST", headers: { Authorization: "Bearer importer" } }), { ADMIN_TOKEN: "private", FEED_IMPORT_TOKEN: "importer" });
+  assert.equal(importer.status, 401);
+});
+
+test("last failed retry sends a separate failure notice, earlier failures do not", async () => {
+  const notices = [];
+  const bindings = { REPORTS: { idFromName: name => name, get: name => ({ deliver: async (report, notice) => {
+    if (name.startsWith("failure-")) { notices.push({ report, notice }); return; }
+    throw new Error("No calendar");
+  } }) } };
+  await assert.rejects(worker.scheduled({ scheduledTime: Date.parse("2026-11-10T20:47:00Z") }, bindings));
+  assert.equal(notices.length, 0);
+  await assert.rejects(worker.scheduled({ scheduledTime: Date.parse("2026-11-10T20:57:00Z") }, bindings));
+  assert.deepEqual(notices, [{ report, notice: true }]);
+});
+
+test("failure notice sends once without requiring a calendar", async t => {
+  let posts = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    posts++;
+    assert.match(JSON.parse(options.body).content, /nuk do te thote se nuk ka lajme/);
+    return Response.json({ id: "notice" });
+  });
+  const notice = new NewsReport({ storage: storage() }, environment());
+  await notice.deliver(report, true);
+  assert.equal((await notice.deliver(report, true)).status, "already-sent");
+  assert.equal(posts, 1);
 });
 
 test("fallback reports disclose cached timestamp", async () => {
