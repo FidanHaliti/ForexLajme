@@ -2,7 +2,8 @@ import { XMLParser } from "fast-xml-parser";
 import { feedCoversWeek } from "../calendar.js";
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "", cdataPropName: "cdata" });
-export const MAX_CACHE_AGE = 36 * 60 * 60 * 1000;
+// Sunday's verified calendar can back all five trading days, but never another week.
+export const MAX_CACHE_AGE = 7 * 24 * 60 * 60 * 1000;
 const FRESH_AGE = 60 * 60 * 1000;
 const SOURCE = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml";
 

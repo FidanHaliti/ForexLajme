@@ -41,6 +41,15 @@ test("expired and wrong-week calendars are never used as fallback", async t => {
   }
 });
 
+test("Sunday snapshot still serves Thursday evening during an upstream cooldown", async () => {
+  const store = storage({ events: [{ date: "12-11-2026" }], fetchedAt: Date.parse("2026-12-06T22:47Z") });
+  const evening = Date.parse("2026-12-10T20:07Z");
+  await store.put("retryAt", evening + 600000);
+  const friday = DateTime.fromISO("2026-12-11", { zone: "Europe/Belgrade" });
+  assert.equal((await calendarFeed(store, [friday], evening)).fallback, true);
+  await assert.rejects(calendarFeed(store, [friday.plus({ weeks: 1 })], evening), /429/);
+});
+
 test("successful fetch persists calendar for a later outage", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response("<weeklyevents><event><date>12-03-2026</date><title>Test</title><impact>High</impact></event></weeklyevents>"));
   const store = storage();

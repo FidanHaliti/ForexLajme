@@ -50,7 +50,7 @@ automatic report. Preview fetches the live feed without sending anything.
 Inspect execution results in Cloudflare > Workers & Pages > forexlajme > Logs.
 A successful feed is saved in a dedicated durable record in this project's
 namespace. A same-week copy younger than 60 minutes is reused; on upstream
-failure, a same-week copy up to 36 hours old is used with an explicit timestamp
+failure, a same-week copy up to seven days old is used with an explicit timestamp
 and warning in the Discord message. Expired or wrong-week copies are rejected.
 The nonexistent cdn-nfs fallback hostname has been removed. Failed delivery
 attempts persist a sanitized reason and timestamp accessible through `/status`.
